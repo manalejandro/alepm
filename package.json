@@ -1,6 +1,6 @@
 {
   "name": "alepm",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Advanced and secure Node.js package manager with binary storage, intelligent caching, and comprehensive security features",
   "main": "src/index.js",
   "bin": {
