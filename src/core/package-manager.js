@@ -15,7 +15,7 @@ const ConfigManager = require('../utils/config-manager');
 const Logger = require('../utils/logger');
 
 class PackageManager {
-  constructor() {
+  constructor(options = {}) {
     this.cache = new CacheManager();
     this.security = new SecurityManager();
     this.storage = new BinaryStorage();
@@ -29,7 +29,7 @@ class PackageManager {
     this.resolver.setRegistry(this.registry);
     this.resolver.setLockManager(this.lock);
     
-    this.projectRoot = this.findProjectRoot();
+    this.projectRoot = options.projectRoot || this.findProjectRoot();
     this.globalRoot = path.join(require('os').homedir(), '.alepm');
     
     this.initialized = false;
@@ -594,6 +594,115 @@ class PackageManager {
       spinner.stop();
       throw error;
     }
+  }
+
+  async runScript(scriptName, options = {}) {
+    await this.ensureInitialized();
+    
+    const packageJsonPath = path.join(this.projectRoot, 'package.json');
+    
+    if (!await fs.pathExists(packageJsonPath)) {
+      throw new Error('No package.json found in current directory');
+    }
+
+    const packageJson = await fs.readJson(packageJsonPath);
+    
+    if (!packageJson.scripts) {
+      if (options.ifPresent) {
+        console.log(chalk.yellow('No scripts section found in package.json'));
+        return;
+      }
+      throw new Error('No scripts section found in package.json');
+    }
+
+    const script = packageJson.scripts[scriptName];
+    
+    if (!script) {
+      if (options.ifPresent) {
+        console.log(chalk.yellow(`Script "${scriptName}" not found`));
+        return;
+      }
+      
+      // Show available scripts
+      const availableScripts = Object.keys(packageJson.scripts);
+      console.log(chalk.red(`Script "${scriptName}" not found.`));
+      if (availableScripts.length > 0) {
+        console.log(chalk.blue('Available scripts:'));
+        availableScripts.forEach(name => {
+          console.log(chalk.gray(`  ${name}: ${packageJson.scripts[name]}`));
+        });
+      }
+      throw new Error(`Script "${scriptName}" not found`);
+    }
+
+    console.log(chalk.blue(`Running script: ${scriptName}`));
+    console.log(chalk.gray(`> ${script}`));
+    console.log('');
+
+    const { spawn } = require('child_process');
+    
+    return new Promise((resolve, reject) => {
+      // Determine shell based on OS
+      const isWindows = process.platform === 'win32';
+      const shell = isWindows ? 'cmd' : 'sh';
+      const shellFlag = isWindows ? '/c' : '-c';
+      
+      const childProcess = spawn(shell, [shellFlag, script], {
+        cwd: this.projectRoot,
+        stdio: options.silent ? 'pipe' : 'inherit',
+        shell: true,
+        env: {
+          ...process.env,
+          // Add node_modules/.bin to PATH
+          PATH: `${path.join(this.projectRoot, 'node_modules', '.bin')}${path.delimiter}${process.env.PATH}`
+        }
+      });
+
+      // Handle silent mode
+      if (options.silent) {
+        let stdout = '';
+        let stderr = '';
+        
+        if (childProcess.stdout) {
+          childProcess.stdout.on('data', (data) => {
+            stdout += data.toString();
+          });
+        }
+        
+        if (childProcess.stderr) {
+          childProcess.stderr.on('data', (data) => {
+            stderr += data.toString();
+          });
+        }
+        
+        childProcess.on('close', (code) => {
+          if (code === 0) {
+            if (stdout.trim()) {
+              console.log(stdout.trim());
+            }
+            resolve();
+          } else {
+            if (stderr.trim()) {
+              console.error(stderr.trim());
+            }
+            reject(new Error(`Script "${scriptName}" exited with code ${code}`));
+          }
+        });
+      } else {
+        childProcess.on('close', (code) => {
+          if (code === 0) {
+            console.log(chalk.green(`✓ Script "${scriptName}" completed successfully`));
+            resolve();
+          } else {
+            reject(new Error(`Script "${scriptName}" exited with code ${code}`));
+          }
+        });
+      }
+
+      childProcess.on('error', (error) => {
+        reject(new Error(`Failed to run script "${scriptName}": ${error.message}`));
+      });
+    });
   }
 
   async verifyLock() {

@@ -11,7 +11,10 @@
     "test": "jest",
     "lint": "eslint src/",
     "prepublishOnly": "npm test && npm run lint",
-    "postinstall": "echo 'Thanks for installing alepm! Run: alepm --help to get started.'"
+    "postinstall": "echo 'Thanks for installing alepm! Run: alepm --help to get started.'",
+    "hello": "echo 'Hello from alepm!'",
+    "date": "date",
+    "version": "echo 'alepm version:' && node -e \"console.log(require('./package.json').version)\""
   },
   "keywords": [
     "package-manager",
