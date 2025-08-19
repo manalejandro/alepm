@@ -57,6 +57,11 @@ class DependencyResolver {
     const { name, version } = spec;
     const key = `${name}@${version}`;
     
+    // Check if registry is configured
+    if (!this.registry) {
+      throw new Error('Registry not configured. Please set up the dependency resolver properly.');
+    }
+    
     // Check if already resolved
     if (this.resolved.has(key)) {
       return [this.resolved.get(key)];
