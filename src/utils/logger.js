@@ -443,7 +443,7 @@ class Logger {
   }
 
   setLevel(level) {
-    if (!this.levels.hasOwnProperty(level)) {
+    if (!Object.prototype.hasOwnProperty.call(this.levels, level)) {
       throw new Error(`Invalid log level: ${level}`);
     }
     this.config.level = level;

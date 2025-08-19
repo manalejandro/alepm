@@ -492,15 +492,15 @@ class ConfigManager {
     const config = await this.list();
     
     switch (format.toLowerCase()) {
-      case 'json':
-        return JSON.stringify(config, null, 2);
+    case 'json':
+      return JSON.stringify(config, null, 2);
       
-      case 'yaml':
-        // Would need yaml library
-        throw new Error('YAML export not implemented');
+    case 'yaml':
+      // Would need yaml library
+      throw new Error('YAML export not implemented');
       
-      default:
-        throw new Error(`Unsupported export format: ${format}`);
+    default:
+      throw new Error(`Unsupported export format: ${format}`);
     }
   }
 
@@ -508,12 +508,12 @@ class ConfigManager {
     let importedConfig;
     
     switch (format.toLowerCase()) {
-      case 'json':
-        importedConfig = JSON.parse(data);
-        break;
+    case 'json':
+      importedConfig = JSON.parse(data);
+      break;
       
-      default:
-        throw new Error(`Unsupported import format: ${format}`);
+    default:
+      throw new Error(`Unsupported import format: ${format}`);
     }
     
     const validation = this.validateConfig(importedConfig);

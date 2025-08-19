@@ -40,7 +40,20 @@ class LockManager {
   }
 
   async update(resolvedPackages, options = {}) {
-    const lockData = await this.loadLockFile();
+    let lockData;
+    
+    try {
+      // Try to load existing lock file
+      lockData = await this.loadLockFile();
+    } catch (error) {
+      // If lock file doesn't exist, create a new one
+      if (error.message.includes('alepm.lock file not found')) {
+        await this.init();
+        lockData = await this.loadLockFile();
+      } else {
+        throw error;
+      }
+    }
     
     // Update timestamp
     lockData.metadata.lastModified = new Date().toISOString();
@@ -117,7 +130,7 @@ class LockManager {
     return lockData;
   }
 
-  async remove(packageNames, options = {}) {
+  async remove(packageNames, _options = {}) {
     const lockData = await this.loadLockFile();
     
     for (const packageName of packageNames) {
@@ -553,18 +566,18 @@ class LockManager {
     const lockData = await this.loadLockFile();
     
     switch (format.toLowerCase()) {
-      case 'json':
-        return JSON.stringify(lockData, null, 2);
+    case 'json':
+      return JSON.stringify(lockData, null, 2);
       
-      case 'yaml':
-        // Would need yaml library
-        throw new Error('YAML export not implemented');
+    case 'yaml':
+      // Would need yaml library
+      throw new Error('YAML export not implemented');
       
-      case 'csv':
-        return this.exportToCsv(lockData);
+    case 'csv':
+      return this.exportToCsv(lockData);
       
-      default:
-        throw new Error(`Unsupported export format: ${format}`);
+    default:
+      throw new Error(`Unsupported export format: ${format}`);
     }
   }
 

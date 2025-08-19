@@ -103,7 +103,7 @@ class SecurityManager {
     const suspiciousPatterns = [
       /eval\s*\(/gi,                    // eval calls
       /Function\s*\(/gi,                // Function constructor
-      /require\s*\(\s*['"]child_process['\"]/gi, // child_process usage
+      /require\s*\(\s*['"]child_process['"]/gi, // child_process usage
       /\.exec\s*\(/gi,                  // exec calls
       /\.spawn\s*\(/gi,                 // spawn calls
       /fs\.unlink/gi,                   // file deletion

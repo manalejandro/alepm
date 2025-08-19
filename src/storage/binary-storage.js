@@ -122,7 +122,7 @@ class BinaryStorage {
         file: tempTarball,
         cwd: targetDir,
         strip: 1, // Remove the package/ prefix
-        filter: (path, entry) => {
+        filter: (path, _entry) => {
           // Security: prevent path traversal
           const normalizedPath = path.normalize(path);
           return !normalizedPath.startsWith('../') && !normalizedPath.includes('/../');

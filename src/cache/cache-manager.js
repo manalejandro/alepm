@@ -160,7 +160,7 @@ class CacheManager {
     const metadata = await this.loadMetadata();
     let cleanedSize = 0;
     
-    for (const [key, entry] of Object.entries(metadata.entries)) {
+    for (const [, entry] of Object.entries(metadata.entries)) {
       const filePath = path.join(this.cacheDir, entry.file);
       
       if (fs.existsSync(filePath)) {

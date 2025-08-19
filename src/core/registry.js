@@ -1,7 +1,5 @@
 const fetch = require('node-fetch');
 const semver = require('semver');
-const path = require('path');
-const fs = require('fs-extra');
 
 class Registry {
   constructor() {
@@ -43,9 +41,7 @@ class Registry {
     }
 
     const registry = this.getRegistryForPackage(packageName);
-    const url = version === 'latest' 
-      ? `${registry}/${encodeURIComponent(packageName)}`
-      : `${registry}/${encodeURIComponent(packageName)}/${encodeURIComponent(version)}`;
+    const url = `${registry}/${encodeURIComponent(packageName)}`;
 
     const response = await this.fetchWithRetry(url);
     
@@ -57,6 +53,11 @@ class Registry {
     }
 
     const data = await response.json();
+    
+    // Validate the response structure
+    if (!data || typeof data !== 'object') {
+      throw new Error(`Invalid response format for package "${packageName}"`);
+    }
     
     // Cache the result
     if (this.config.cache) {
@@ -71,12 +72,18 @@ class Registry {
 
   async getLatestVersion(packageName) {
     const info = await this.getPackageInfo(packageName);
+    if (!info || !info['dist-tags'] || !info['dist-tags'].latest) {
+      throw new Error(`Unable to find latest version for package "${packageName}"`);
+    }
     return info['dist-tags'].latest;
   }
 
   async getVersions(packageName) {
     const info = await this.getPackageInfo(packageName);
-    return Object.keys(info.versions || {}).sort(semver.rcompare);
+    if (!info || !info.versions) {
+      throw new Error(`Unable to find versions for package "${packageName}"`);
+    }
+    return Object.keys(info.versions).sort(semver.rcompare);
   }
 
   async resolveVersion(packageName, versionSpec) {
@@ -105,7 +112,6 @@ class Registry {
       throw new Error('Cannot download packages in offline mode');
     }
 
-    const registry = this.getRegistryForPackage(pkg.name);
     const packageInfo = await this.getPackageInfo(pkg.name, pkg.version);
     
     if (!packageInfo.versions || !packageInfo.versions[pkg.version]) {
@@ -388,33 +394,33 @@ class Registry {
     }
   }
 
-  async publishPackage(packagePath, options = {}) {
+  async publishPackage(_packagePath, _options = {}) {
     // This would implement package publishing
     throw new Error('Package publishing not yet implemented');
   }
 
-  async unpublishPackage(packageName, version, options = {}) {
+  async unpublishPackage(_packageName, _version, _options = {}) {
     // This would implement package unpublishing
     throw new Error('Package unpublishing not yet implemented');
   }
 
-  async deprecatePackage(packageName, version, message, options = {}) {
+  async deprecatePackage(_packageName, _version, _message, _options = {}) {
     // This would implement package deprecation
     throw new Error('Package deprecation not yet implemented');
   }
 
-  async login(username, password, email, registry) {
+  async login(_username, _password, _email, _registry) {
     // This would implement user authentication
     throw new Error('Login not yet implemented');
   }
 
-  async logout(registry) {
+  async logout(_registry) {
     // This would implement logout
-    const registryUrl = registry || this.config.registry;
+    const registryUrl = _registry || this.config.registry;
     delete this.config.auth[registryUrl];
   }
 
-  async whoami(registry) {
+  async whoami(_registry) {
     // This would return current user info
     throw new Error('whoami not yet implemented');
   }

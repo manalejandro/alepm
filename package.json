@@ -1,30 +1,52 @@
 {
   "name": "alepm",
   "version": "1.0.0",
-  "description": "Advanced and secure Node.js package manager with binary storage and system-level management",
+  "description": "Advanced and secure Node.js package manager with binary storage, intelligent caching, and comprehensive security features",
   "main": "src/index.js",
   "bin": {
-    "alepm": "./src/cli.js"
+    "alepm": "src/cli.js"
   },
   "scripts": {
     "start": "node src/cli.js",
     "test": "jest",
     "lint": "eslint src/",
-    "dev": "node --inspect src/cli.js"
+    "prepublishOnly": "npm test && npm run lint",
+    "postinstall": "echo 'Thanks for installing alepm! Run: alepm --help to get started.'"
   },
   "keywords": [
     "package-manager",
     "node",
+    "npm",
     "security",
     "binary-storage",
     "cache",
-    "integrity"
+    "integrity",
+    "vulnerability",
+    "lock-file",
+    "dependency-management"
   ],
-  "author": "ale",
+  "author": {
+    "name": "ale",
+    "email": "ale@manalejandro.com"
+  },
   "license": "MIT",
+  "homepage": "https://github.com/manalejandro/alepm#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/manalejandro/alepm.git"
+  },
+  "bugs": {
+    "url": "https://github.com/manalejandro/alepm/issues"
+  },
   "engines": {
     "node": ">=16.0.0"
   },
+  "files": [
+    "src/**/*",
+    "LICENSE",
+    "README.md",
+    "IMPLEMENTATION.md"
+  ],
   "dependencies": {
     "commander": "^11.0.0",
     "chalk": "^4.1.2",

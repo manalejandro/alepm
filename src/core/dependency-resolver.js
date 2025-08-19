@@ -218,8 +218,6 @@ class DependencyResolver {
 
   chooseVersion(versionSpecs) {
     // Find a version that satisfies all specs
-    const allVersions = new Set();
-    
     // Get all possible versions from registry for this package
     // For now, use a simplified approach
     const sortedSpecs = versionSpecs.sort(semver.rcompare);

@@ -201,7 +201,7 @@ program
   .option('-y, --yes', 'Use default values')
   .action(async (options) => {
     try {
-      await pm.init(options);
+      await pm.initProject(options);
     } catch (error) {
       console.error(chalk.red(`Error: ${error.message}`));
       process.exit(1);

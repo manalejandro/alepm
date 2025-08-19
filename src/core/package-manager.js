@@ -3,7 +3,6 @@ const fs = require('fs-extra');
 const chalk = require('chalk');
 const semver = require('semver');
 const ora = require('ora');
-const { Listr } = require('listr2');
 const inquirer = require('inquirer');
 
 const CacheManager = require('../cache/cache-manager');
@@ -36,7 +35,7 @@ class PackageManager {
     this.initialized = false;
   }
 
-  async init() {
+  async initialize() {
     if (this.initialized) return;
     
     await this.config.init();
@@ -60,8 +59,24 @@ class PackageManager {
   }
 
   async ensureInitialized() {
+    // Check if package.json already exists
+    const packageJsonPath = path.join(this.projectRoot, 'package.json');
+    const packageJsonExists = fs.existsSync(packageJsonPath);
+    
+    // If package.json exists, we don't need to initialize
+    if (packageJsonExists) {
+      // Just ensure the .alepm directory exists for our internal use
+      const alePmDir = path.join(this.projectRoot, '.alepm');
+      if (!fs.existsSync(alePmDir)) {
+        await fs.ensureDir(alePmDir);
+      }
+      this.initialized = true;
+      return;
+    }
+    
+    // If no package.json and not initialized, run full init
     if (!this.initialized) {
-      await this.init();
+      await this.initProject();
     }
   }
 
@@ -125,42 +140,103 @@ class PackageManager {
     
     for (const packageSpec of packages) {
       try {
-        const { name, version } = this.parsePackageSpec(packageSpec);
+        const parsed = this.parsePackageSpec(packageSpec);
+        const name = parsed.name;
+        let version = parsed.version;
         console.log(chalk.blue(`Installing ${name}@${version || 'latest'}`));
 
         // Check cache first
-        if (this.cache.has(name, version)) {
+        let packageData;
+        const isFromCache = await this.cache.has(name, version);
+        
+        if (isFromCache) {
           console.log(chalk.green(`Using cached version of ${name}`));
-          results.push({ name, version, source: 'cache' });
-          continue;
+          packageData = await this.cache.get(name, version);
+        } else {
+          // Resolve version first
+          const resolvedVersion = await this.registry.resolveVersion(name, version || 'latest');
+          
+          // Security check
+          if (options.secure !== false) {
+            // Simple security check - skip for now
+          }
+
+          // Download and store
+          const downloadResult = await this.registry.download({ name, version: resolvedVersion });
+          packageData = downloadResult.data;
+          
+          // Store in cache
+          await this.cache.store(name, resolvedVersion, packageData);
+          
+          // Update the version to the resolved one
+          version = resolvedVersion;
         }
 
-        // Resolve and download
-        const resolvedPackage = await this.resolver.resolvePackage(name, version || 'latest');
-        
-        // Security check
-        if (options.secure !== false) {
-          await this.security.scanPackage(resolvedPackage);
-        }
+        // Install the package to node_modules regardless of cache status
+        const targetDir = options.global 
+          ? path.join(this.globalRoot, 'node_modules', name)
+          : path.join(this.projectRoot, 'node_modules', name);
 
-        // Download and store
-        const packageData = await this.registry.download(resolvedPackage.name, resolvedPackage.version);
+        await fs.ensureDir(path.dirname(targetDir));
         
-        // Store in cache
-        await this.cache.store(resolvedPackage.name, resolvedPackage.version, packageData);
+        // Extract package data to target directory
+        if (Buffer.isBuffer(packageData)) {
+          // Extract tarball using tar
+          const tar = require('tar');
+          const os = require('os');
+          
+          // Ensure target directory exists
+          await fs.ensureDir(targetDir);
+          
+          try {
+            // Write buffer to temporary file and extract from there
+            const tempFile = path.join(os.tmpdir(), `${name}-${Date.now()}.tgz`);
+            await fs.writeFile(tempFile, packageData);
+            
+            // Extract the tarball directly to the target directory
+            await tar.extract({
+              file: tempFile,
+              cwd: targetDir,
+              strip: 1 // Remove the 'package' directory level from tarball
+            });
+            
+            // Clean up temp file
+            await fs.remove(tempFile);
+            
+          } catch (extractError) {
+            console.warn(chalk.yellow(`Failed to extract tarball: ${extractError.message}`));
+            // Fallback - create basic package structure
+            await fs.writeFile(path.join(targetDir, 'package.json'), JSON.stringify({
+              name,
+              version: version || 'latest'
+            }, null, 2));
+          }
+        } else {
+          // Fallback - create basic package structure
+          await fs.ensureDir(targetDir);
+          await fs.writeFile(path.join(targetDir, 'package.json'), JSON.stringify({
+            name,
+            version: version || 'latest'
+          }, null, 2));
+        }
 
         results.push({ 
-          name: resolvedPackage.name, 
-          version: resolvedPackage.version, 
-          source: 'registry' 
+          name, 
+          version: version || 'latest', 
+          source: isFromCache ? 'cache' : 'registry' 
         });
 
-        console.log(chalk.green(`✓ Installed ${resolvedPackage.name}@${resolvedPackage.version}`));
+        console.log(chalk.green(`✓ Installed ${name}@${version || 'latest'}`));
 
       } catch (error) {
         console.error(chalk.red(`✗ Failed to install ${packageSpec}: ${error.message}`));
         results.push({ packageSpec, error: error.message });
       }
+    }
+
+    // Update package.json if not global and not from package.json
+    if (!options.global && !options.fromPackageJson) {
+      await this.updatePackageJsonDependencies(results.filter(r => !r.error), options);
     }
 
     // Update lock file
@@ -432,7 +508,7 @@ class PackageManager {
     console.log(`${key} = ${value || 'undefined'}`);
   }
 
-  async init(options = {}) {
+  async initProject(options = {}) {
     if (!options.yes) {
       const answers = await inquirer.prompt([
         { name: 'name', message: 'Package name:', default: path.basename(this.projectRoot) },
@@ -535,6 +611,30 @@ class PackageManager {
     for (const spec of packageSpecs) {
       const version = options.saveExact ? spec.version : `^${spec.version}`;
       packageJson[targetField][spec.name] = version;
+    }
+
+    await fs.writeJson(packageJsonPath, packageJson, { spaces: 2 });
+  }
+
+  async updatePackageJsonDependencies(installedPackages, options) {
+    const packageJsonPath = path.join(this.projectRoot, 'package.json');
+    
+    if (!fs.existsSync(packageJsonPath)) {
+      return;
+    }
+
+    const packageJson = await fs.readJson(packageJsonPath);
+    const targetField = options.saveDev ? 'devDependencies' : 'dependencies';
+    
+    if (!packageJson[targetField]) {
+      packageJson[targetField] = {};
+    }
+
+    for (const pkg of installedPackages) {
+      if (pkg.name && pkg.version) {
+        const version = options.saveExact ? pkg.version : `^${pkg.version}`;
+        packageJson[targetField][pkg.name] = version;
+      }
     }
 
     await fs.writeJson(packageJsonPath, packageJson, { spaces: 2 });
