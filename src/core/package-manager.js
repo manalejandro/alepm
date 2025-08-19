@@ -1,0 +1,569 @@
+const path = require('path');
+const fs = require('fs-extra');
+const chalk = require('chalk');
+const semver = require('semver');
+const ora = require('ora');
+const { Listr } = require('listr2');
+const inquirer = require('inquirer');
+
+const CacheManager = require('../cache/cache-manager');
+const SecurityManager = require('../security/security-manager');
+const BinaryStorage = require('../storage/binary-storage');
+const LockManager = require('./lock-manager');
+const Registry = require('./registry');
+const DependencyResolver = require('./dependency-resolver');
+const ConfigManager = require('../utils/config-manager');
+const Logger = require('../utils/logger');
+
+class PackageManager {
+  constructor() {
+    this.cache = new CacheManager();
+    this.security = new SecurityManager();
+    this.storage = new BinaryStorage();
+    this.lock = new LockManager();
+    this.registry = new Registry();
+    this.resolver = new DependencyResolver();
+    this.config = new ConfigManager();
+    this.logger = new Logger();
+    
+    this.projectRoot = this.findProjectRoot();
+    this.globalRoot = path.join(require('os').homedir(), '.alepm');
+  }
+
+  findProjectRoot() {
+    let current = process.cwd();
+    
+    while (current !== path.dirname(current)) {
+      if (fs.existsSync(path.join(current, 'package.json'))) {
+        return current;
+      }
+      current = path.dirname(current);
+    }
+    
+    return process.cwd();
+  }
+
+  async install(packages = [], options = {}) {
+    const spinner = ora('Analyzing dependencies...').start();
+    
+    try {
+      // If no packages specified, install from package.json
+      if (packages.length === 0) {
+        return await this.installFromPackageJson(options);
+      }
+
+      // Parse package specifications
+      const packageSpecs = packages.map(pkg => this.parsePackageSpec(pkg));
+      
+      spinner.text = 'Resolving dependencies...';
+      
+      // Resolve dependencies
+      const resolved = await this.resolver.resolve(packageSpecs, {
+        projectRoot: options.global ? this.globalRoot : this.projectRoot,
+        includeDevDependencies: !options.saveExact
+      });
+
+      spinner.text = 'Checking security vulnerabilities...';
+      
+      // Security audit
+      await this.security.auditPackages(resolved);
+
+      spinner.text = 'Downloading packages...';
+      
+      // Download and install packages
+      const tasks = new Listr([
+        {
+          title: 'Downloading packages',
+          task: async (ctx, task) => {
+            const downloads = resolved.map(pkg => ({
+              title: `${pkg.name}@${pkg.version}`,
+              task: async () => {
+                const cached = await this.cache.get(pkg.name, pkg.version);
+                if (!cached) {
+                  const downloaded = await this.registry.download(pkg);
+                  await this.cache.store(pkg.name, pkg.version, downloaded);
+                  await this.security.verifyIntegrity(downloaded, pkg.integrity);
+                }
+              }
+            }));
+            
+            return task.newListr(downloads, { concurrent: 5 });
+          }
+        },
+        {
+          title: 'Installing packages',
+          task: async () => {
+            for (const pkg of resolved) {
+              await this.installPackage(pkg, options);
+            }
+          }
+        },
+        {
+          title: 'Updating lock file',
+          task: async () => {
+            await this.lock.update(resolved, options);
+          }
+        }
+      ]);
+
+      spinner.stop();
+      await tasks.run();
+
+      // Update package.json if needed
+      if (!options.global) {
+        await this.updatePackageJson(packageSpecs, options);
+      }
+
+      console.log(chalk.green(`\n✓ Installed ${resolved.length} packages`));
+      
+    } catch (error) {
+      spinner.stop();
+      throw error;
+    }
+  }
+
+  async installFromPackageJson(options = {}) {
+    const packageJsonPath = path.join(this.projectRoot, 'package.json');
+    
+    if (!fs.existsSync(packageJsonPath)) {
+      throw new Error('package.json not found');
+    }
+
+    const packageJson = await fs.readJson(packageJsonPath);
+    const dependencies = {
+      ...packageJson.dependencies,
+      ...(options.includeDev ? packageJson.devDependencies : {})
+    };
+
+    const packages = Object.entries(dependencies).map(([name, version]) => `${name}@${version}`);
+    
+    return await this.install(packages, { ...options, fromPackageJson: true });
+  }
+
+  async installPackage(pkg, options = {}) {
+    const targetDir = options.global 
+      ? path.join(this.globalRoot, 'node_modules', pkg.name)
+      : path.join(this.projectRoot, 'node_modules', pkg.name);
+
+    // Get package data from cache
+    const packageData = await this.cache.get(pkg.name, pkg.version);
+    
+    // Extract to target directory using binary storage
+    await this.storage.extract(packageData, targetDir);
+    
+    // Create binary links if global
+    if (options.global && pkg.bin) {
+      await this.createGlobalBinLinks(pkg);
+    }
+
+    this.logger.info(`Installed ${pkg.name}@${pkg.version}`);
+  }
+
+  async uninstall(packages, options = {}) {
+    const spinner = ora('Uninstalling packages...').start();
+    
+    try {
+      for (const packageName of packages) {
+        const targetDir = options.global
+          ? path.join(this.globalRoot, 'node_modules', packageName)
+          : path.join(this.projectRoot, 'node_modules', packageName);
+
+        if (fs.existsSync(targetDir)) {
+          await fs.remove(targetDir);
+          
+          // Remove from package.json
+          if (!options.global) {
+            await this.removeFromPackageJson(packageName);
+          }
+          
+          // Remove global bin links
+          if (options.global) {
+            await this.removeGlobalBinLinks(packageName);
+          }
+        }
+      }
+
+      // Update lock file
+      await this.lock.remove(packages, options);
+      
+      spinner.stop();
+      console.log(chalk.green(`✓ Uninstalled ${packages.length} packages`));
+      
+    } catch (error) {
+      spinner.stop();
+      throw error;
+    }
+  }
+
+  async update(packages = [], options = {}) {
+    const spinner = ora('Checking for updates...').start();
+    
+    try {
+      const installedPackages = await this.getInstalledPackages(options);
+      const toUpdate = packages.length === 0 ? installedPackages : packages;
+      
+      const updates = [];
+      
+      for (const packageName of toUpdate) {
+        const current = installedPackages.find(p => p.name === packageName);
+        if (current) {
+          const latest = await this.registry.getLatestVersion(packageName);
+          if (semver.gt(latest, current.version)) {
+            updates.push({ name: packageName, from: current.version, to: latest });
+          }
+        }
+      }
+
+      if (updates.length === 0) {
+        spinner.stop();
+        console.log(chalk.green('All packages are up to date'));
+        return;
+      }
+
+      spinner.stop();
+      
+      const { confirm } = await inquirer.prompt([{
+        type: 'confirm',
+        name: 'confirm',
+        message: `Update ${updates.length} packages?`,
+        default: true
+      }]);
+
+      if (confirm) {
+        const updateSpecs = updates.map(u => `${u.name}@${u.to}`);
+        await this.install(updateSpecs, { ...options, update: true });
+      }
+      
+    } catch (error) {
+      spinner.stop();
+      throw error;
+    }
+  }
+
+  async list(options = {}) {
+    const installedPackages = await this.getInstalledPackages(options);
+    
+    if (installedPackages.length === 0) {
+      console.log(chalk.yellow('No packages installed'));
+      return;
+    }
+
+    const tree = this.buildDependencyTree(installedPackages, parseInt(options.depth));
+    this.printDependencyTree(tree);
+  }
+
+  async search(query, options = {}) {
+    const spinner = ora(`Searching for "${query}"...`).start();
+    
+    try {
+      const results = await this.registry.search(query, {
+        limit: parseInt(options.limit)
+      });
+      
+      spinner.stop();
+      
+      if (results.length === 0) {
+        console.log(chalk.yellow('No packages found'));
+        return;
+      }
+
+      console.log(chalk.bold(`\nFound ${results.length} packages:\n`));
+      
+      for (const pkg of results) {
+        console.log(chalk.cyan(pkg.name) + chalk.gray(` v${pkg.version}`));
+        console.log(chalk.gray(`  ${pkg.description}`));
+        console.log(chalk.gray(`  ${pkg.keywords?.join(', ') || ''}\n`));
+      }
+      
+    } catch (error) {
+      spinner.stop();
+      throw error;
+    }
+  }
+
+  async info(packageName) {
+    const spinner = ora(`Getting info for ${packageName}...`).start();
+    
+    try {
+      const info = await this.registry.getPackageInfo(packageName);
+      
+      spinner.stop();
+      
+      console.log(chalk.bold.cyan(`\n${info.name}@${info.version}\n`));
+      console.log(chalk.gray(info.description));
+      console.log(chalk.gray(`Homepage: ${info.homepage}`));
+      console.log(chalk.gray(`License: ${info.license}`));
+      console.log(chalk.gray(`Dependencies: ${Object.keys(info.dependencies || {}).length}`));
+      console.log(chalk.gray(`Last modified: ${new Date(info.time.modified).toLocaleDateString()}`));
+      
+    } catch (error) {
+      spinner.stop();
+      throw error;
+    }
+  }
+
+  async cleanCache() {
+    const spinner = ora('Cleaning cache...').start();
+    
+    try {
+      const cleaned = await this.cache.clean();
+      spinner.stop();
+      console.log(chalk.green(`✓ Cleaned cache (freed ${this.formatBytes(cleaned)} of space)`));
+    } catch (error) {
+      spinner.stop();
+      throw error;
+    }
+  }
+
+  async verifyCache() {
+    const spinner = ora('Verifying cache integrity...').start();
+    
+    try {
+      const result = await this.cache.verify();
+      spinner.stop();
+      
+      if (result.corrupted.length === 0) {
+        console.log(chalk.green('✓ Cache integrity verified'));
+      } else {
+        console.log(chalk.yellow(`⚠ Found ${result.corrupted.length} corrupted entries`));
+        console.log(chalk.gray('Run "alepm cache clean" to fix'));
+      }
+    } catch (error) {
+      spinner.stop();
+      throw error;
+    }
+  }
+
+  async audit(options = {}) {
+    const spinner = ora('Auditing packages for vulnerabilities...').start();
+    
+    try {
+      const installedPackages = await this.getInstalledPackages();
+      const vulnerabilities = await this.security.audit(installedPackages);
+      
+      spinner.stop();
+      
+      if (vulnerabilities.length === 0) {
+        console.log(chalk.green('✓ No vulnerabilities found'));
+        return;
+      }
+
+      console.log(chalk.red(`⚠ Found ${vulnerabilities.length} vulnerabilities:`));
+      
+      for (const vuln of vulnerabilities) {
+        console.log(chalk.red(`  ${vuln.severity.toUpperCase()}: ${vuln.title}`));
+        console.log(chalk.gray(`    Package: ${vuln.module_name}@${vuln.version}`));
+        console.log(chalk.gray(`    Path: ${vuln.path.join(' > ')}`));
+      }
+
+      if (options.fix) {
+        await this.fixVulnerabilities(vulnerabilities);
+      }
+      
+    } catch (error) {
+      spinner.stop();
+      throw error;
+    }
+  }
+
+  async verifyLock() {
+    const spinner = ora('Verifying lock file...').start();
+    
+    try {
+      const isValid = await this.lock.verify();
+      spinner.stop();
+      
+      if (isValid) {
+        console.log(chalk.green('✓ Lock file is valid'));
+      } else {
+        console.log(chalk.red('✗ Lock file is invalid or outdated'));
+      }
+    } catch (error) {
+      spinner.stop();
+      throw error;
+    }
+  }
+
+  async setConfig(key, value) {
+    await this.config.set(key, value);
+    console.log(chalk.green(`✓ Set ${key} = ${value}`));
+  }
+
+  async getConfig(key) {
+    const value = await this.config.get(key);
+    console.log(`${key} = ${value || 'undefined'}`);
+  }
+
+  async init(options = {}) {
+    if (!options.yes) {
+      const answers = await inquirer.prompt([
+        { name: 'name', message: 'Package name:', default: path.basename(this.projectRoot) },
+        { name: 'version', message: 'Version:', default: '1.0.0' },
+        { name: 'description', message: 'Description:' },
+        { name: 'entry', message: 'Entry point:', default: 'index.js' },
+        { name: 'author', message: 'Author:' },
+        { name: 'license', message: 'License:', default: 'MIT' }
+      ]);
+
+      const packageJson = {
+        name: answers.name,
+        version: answers.version,
+        description: answers.description,
+        main: answers.entry,
+        scripts: {
+          test: 'echo "Error: no test specified" && exit 1'
+        },
+        author: answers.author,
+        license: answers.license
+      };
+
+      await fs.writeJson(path.join(this.projectRoot, 'package.json'), packageJson, { spaces: 2 });
+    }
+
+    // Initialize lock file
+    await this.lock.init();
+    
+    console.log(chalk.green('✓ Initialized project'));
+  }
+
+  // Helper methods
+  parsePackageSpec(spec) {
+    const match = spec.match(/^(@?[^@]+)(?:@(.+))?$/);
+    return {
+      name: match[1],
+      version: match[2] || 'latest'
+    };
+  }
+
+  async getInstalledPackages(options = {}) {
+    const nodeModulesPath = options.global
+      ? path.join(this.globalRoot, 'node_modules')
+      : path.join(this.projectRoot, 'node_modules');
+
+    if (!fs.existsSync(nodeModulesPath)) {
+      return [];
+    }
+
+    const packages = [];
+    const dirs = await fs.readdir(nodeModulesPath);
+
+    for (const dir of dirs) {
+      if (dir.startsWith('.')) continue;
+      
+      const packageJsonPath = path.join(nodeModulesPath, dir, 'package.json');
+      if (fs.existsSync(packageJsonPath)) {
+        const packageJson = await fs.readJson(packageJsonPath);
+        packages.push({
+          name: packageJson.name,
+          version: packageJson.version
+        });
+      }
+    }
+
+    return packages;
+  }
+
+  formatBytes(bytes) {
+    const sizes = ['B', 'KB', 'MB', 'GB'];
+    if (bytes === 0) return '0 B';
+    const i = Math.floor(Math.log(bytes) / Math.log(1024));
+    return Math.round(bytes / Math.pow(1024, i) * 100) / 100 + ' ' + sizes[i];
+  }
+
+  buildDependencyTree(packages, depth) {
+    // Simplified tree building
+    return packages.map(pkg => ({
+      name: pkg.name,
+      version: pkg.version,
+      children: depth > 0 ? [] : null
+    }));
+  }
+
+  printDependencyTree(tree) {
+    for (const pkg of tree) {
+      console.log(`${pkg.name}@${pkg.version}`);
+    }
+  }
+
+  async updatePackageJson(packageSpecs, options) {
+    const packageJsonPath = path.join(this.projectRoot, 'package.json');
+    const packageJson = await fs.readJson(packageJsonPath);
+
+    const targetField = options.saveDev ? 'devDependencies' : 'dependencies';
+    if (!packageJson[targetField]) {
+      packageJson[targetField] = {};
+    }
+
+    for (const spec of packageSpecs) {
+      const version = options.saveExact ? spec.version : `^${spec.version}`;
+      packageJson[targetField][spec.name] = version;
+    }
+
+    await fs.writeJson(packageJsonPath, packageJson, { spaces: 2 });
+  }
+
+  async removeFromPackageJson(packageName) {
+    const packageJsonPath = path.join(this.projectRoot, 'package.json');
+    const packageJson = await fs.readJson(packageJsonPath);
+
+    delete packageJson.dependencies?.[packageName];
+    delete packageJson.devDependencies?.[packageName];
+
+    await fs.writeJson(packageJsonPath, packageJson, { spaces: 2 });
+  }
+
+  async createGlobalBinLinks(pkg) {
+    // Implementation for creating global binary links
+    const binDir = path.join(this.globalRoot, 'bin');
+    await fs.ensureDir(binDir);
+    
+    if (pkg.bin) {
+      for (const [binName, binPath] of Object.entries(pkg.bin)) {
+        const linkPath = path.join(binDir, binName);
+        const targetPath = path.join(this.globalRoot, 'node_modules', pkg.name, binPath);
+        await fs.ensureSymlink(targetPath, linkPath);
+      }
+    }
+  }
+
+  async removeGlobalBinLinks(packageName) {
+    // Implementation for removing global binary links
+    const binDir = path.join(this.globalRoot, 'bin');
+    const packageDir = path.join(this.globalRoot, 'node_modules', packageName);
+    
+    if (fs.existsSync(packageDir)) {
+      const packageJsonPath = path.join(packageDir, 'package.json');
+      if (fs.existsSync(packageJsonPath)) {
+        const packageJson = await fs.readJson(packageJsonPath);
+        if (packageJson.bin) {
+          for (const binName of Object.keys(packageJson.bin)) {
+            const linkPath = path.join(binDir, binName);
+            if (fs.existsSync(linkPath)) {
+              await fs.remove(linkPath);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  async fixVulnerabilities(vulnerabilities) {
+    const spinner = ora('Fixing vulnerabilities...').start();
+    
+    try {
+      for (const vuln of vulnerabilities) {
+        if (vuln.fixAvailable) {
+          await this.install([`${vuln.module_name}@${vuln.fixVersion}`], { update: true });
+        }
+      }
+      
+      spinner.stop();
+      console.log(chalk.green('✓ Fixed available vulnerabilities'));
+    } catch (error) {
+      spinner.stop();
+      throw error;
+    }
+  }
+}
+
+module.exports = PackageManager;

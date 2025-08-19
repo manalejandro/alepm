@@ -1,0 +1,44 @@
+{
+  "name": "alepm",
+  "version": "1.0.0",
+  "description": "Advanced and secure Node.js package manager with binary storage and system-level management",
+  "main": "src/index.js",
+  "bin": {
+    "alepm": "./src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/cli.js",
+    "test": "jest",
+    "lint": "eslint src/",
+    "dev": "node --inspect src/cli.js"
+  },
+  "keywords": [
+    "package-manager",
+    "node",
+    "security",
+    "binary-storage",
+    "cache",
+    "integrity"
+  ],
+  "author": "ale",
+  "license": "MIT",
+  "engines": {
+    "node": ">=16.0.0"
+  },
+  "dependencies": {
+    "commander": "^11.0.0",
+    "chalk": "^4.1.2",
+    "semver": "^7.5.4",
+    "tar": "^6.1.15",
+    "crypto": "^1.0.1",
+    "fs-extra": "^11.1.1",
+    "node-fetch": "^2.6.12",
+    "inquirer": "^8.2.6",
+    "ora": "^5.4.1",
+    "listr2": "^6.6.1"
+  },
+  "devDependencies": {
+    "jest": "^29.6.2",
+    "eslint": "^8.45.0"
+  }
+}
